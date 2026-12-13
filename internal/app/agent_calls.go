@@ -1447,21 +1447,17 @@ func (c *agentCall) getLibrary(args json.RawMessage) (any, error) {
 		if err := c.able(lib, "liked", "list liked songs"); err != nil {
 			return nil, err
 		}
-		var tracks []music.Track
-		for at := offset; len(tracks) < limit; {
-			page, err := ask(c, lib, func() (*music.Page, error) { return answered(lib.src.Liked(at)) })
+		tracks, more1, err := window(c, lib, offset, limit, func(at int) ([]music.Track, bool, error) {
+			page, err := answered(lib.src.Liked(at))
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
-			tracks = append(tracks, page.Tracks...)
-			at += len(page.Tracks)
-			if more = page.More; !more || len(page.Tracks) == 0 {
-				break
-			}
+			return page.Tracks, page.More, nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		if len(tracks) > limit {
-			tracks, more = tracks[:limit], true
-		}
+		more = more1
 		for i := range tracks {
 			if tracks[i].Source == "" {
 				tracks[i].Source = lib.id
@@ -1475,14 +1471,20 @@ func (c *agentCall) getLibrary(args json.RawMessage) (any, error) {
 		if err := c.able(lib, "savedAlbums", "list saved albums"); err != nil {
 			return nil, err
 		}
-		list, err := ask(c, lib, func() (*music.AlbumList, error) { return answered(lib.src.SavedAlbums(offset)) })
+		albums, more2, err := window(c, lib, offset, limit, func(at int) ([]music.Album, bool, error) {
+			list, err := answered(lib.src.SavedAlbums(at))
+			if err != nil {
+				return nil, false, err
+			}
+			return list.Albums, list.More, nil
+		})
 		if err != nil {
 			return nil, err
 		}
-		for _, al := range list.Albums[:min(len(list.Albums), limit)] {
+		for _, al := range albums {
 			items = append(items, albumInfo(lib.id, al))
 		}
-		more = list.More || len(list.Albums) > limit
+		more = more2
 	case "stations":
 		if err := c.able(lib, "stations", "list stations"); err != nil {
 			return nil, err
@@ -1542,6 +1544,37 @@ func (c *agentCall) getLibrary(args json.RawMessage) (any, error) {
 		}
 	}
 	return out, nil
+}
+
+// maxPages is how many pages window reads at most.
+const maxPages = 100
+
+// window is what a source lists from offset, limit of it, and whether there's
+// more after: read a page at a time from the start, as a source may answer
+// all it has at once, ignoring offset, and say no more after it.
+func window[T any](c *agentCall, lib *library, offset, limit int, page func(at int) ([]T, bool, error)) ([]T, bool, error) {
+	var all []T
+	more := false
+	for n := 0; n < maxPages && len(all) < offset+limit; n++ {
+		at := len(all)
+		type got struct {
+			items []T
+			more  bool
+		}
+		g, err := ask(c, lib, func() (got, error) {
+			items, more, err := page(at)
+			return got{items, more}, err
+		})
+		if err != nil {
+			return nil, false, err
+		}
+		all = append(all, g.items...)
+		if more = g.more && len(g.items) > 0; !more {
+			break
+		}
+	}
+	from, to := min(offset, len(all)), min(offset+limit, len(all))
+	return all[from:to], more || len(all) > to, nil
 }
 
 // get_details

@@ -479,3 +479,44 @@ func TestAddToRealAgents(t *testing.T) {
 		}
 	}
 }
+
+// Liked songs page by offset and limit, also from a source that answers them
+// all at once and nothing after: NetEase's did, so an agent told there was
+// more, asking from 2 on, got nothing.
+func TestAgentLibraryPages(t *testing.T) {
+	a, ch := agentTestApp(t)
+	all := []music.Track{song("1", "One"), song("2", "Two"), song("3", "Three")}
+	fake(a).liked = func(offset int) (*music.Page, error) {
+		if offset > 0 {
+			return &music.Page{}, nil
+		}
+		return &music.Page{Tracks: slices.Clone(all)}, nil
+	}
+	read := func(args string) ([]string, bool) {
+		out, isErr := agentTool(t, a, ch, "get_library", args)
+		if isErr {
+			t.Fatal(out)
+		}
+		var got struct{ More bool }
+		json.Unmarshal([]byte(out), &got)
+		return refsIn(t, out), got.More
+	}
+	refs, more := read(`{"section":"liked","limit":2}`)
+	if !slices.Equal(refs, []string{"track:fake:1", "track:fake:2"}) || !more {
+		t.Errorf("first page %v, more %v", refs, more)
+	}
+	refs, more = read(`{"section":"liked","limit":2,"offset":2}`)
+	if !slices.Equal(refs, []string{"track:fake:3"}) || more {
+		t.Errorf("second page %v, more %v", refs, more)
+	}
+
+	// A source that pages, two at a time.
+	fake(a).liked = func(offset int) (*music.Page, error) {
+		end := min(offset+2, len(all))
+		return &music.Page{Tracks: slices.Clone(all[min(offset, end):end]), More: end < len(all)}, nil
+	}
+	refs, more = read(`{"section":"liked","limit":2,"offset":1}`)
+	if !slices.Equal(refs, []string{"track:fake:2", "track:fake:3"}) || more {
+		t.Errorf("paged source: %v, more %v", refs, more)
+	}
+}
